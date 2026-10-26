@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+import re
 from collections import defaultdict
 
 from .config import ADMIN, DEFAULT_PROMPT
@@ -166,7 +167,8 @@ class Service:
     async def qwen_chat(self, uid, text, *, remember=False, original=None, media=False):
         memories = await self.memory.recall(uid, original or text) if self.memory and remember else []
         task_status = []
-        if self.tasks and hasattr(self.tasks, 'repo'):
+        if self.tasks and hasattr(self.tasks, 'repo') and re.search(
+                r'(?:任务|进度|后台|执行|验收|开发|打包).{0,12}(?:怎样|怎么样|如何|到哪|状态|进度|好了吗|完成|结束)|(?:查|看|问).{0,6}(?:任务|进度)|(?:做好|做完|弄好|完成)了[吗没]?', text):
             for task in self.tasks.repo.list(uid, limit=3, include_finished=True):
                 run = self.tasks.repo.latest_run(task['id'])
                 stages = self.tasks.repo.stages(run['id']) if run else []

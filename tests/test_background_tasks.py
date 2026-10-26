@@ -171,3 +171,11 @@ async def test_progress_is_deduplicated_and_stops_after_completion(runtime):
     await asyncio.gather(*(w for _, w in tasks.running.values()))
     await tasks.notify_progress()
     assert tasks.sender.await_count == 2
+
+async def test_task_status_only_injected_when_user_asks_progress(runtime):
+    service, tasks, _, _ = runtime
+    tasks.create(ADMIN, '开发一个CLI项目')
+    await service.handle(ADMIN, '今天过得怎么样')
+    assert 'task_status' not in service.qwen.chat.call_args.kwargs
+    await service.handle(ADMIN, '任务进度怎么样了')
+    assert service.qwen.chat.call_args.kwargs['task_status']
