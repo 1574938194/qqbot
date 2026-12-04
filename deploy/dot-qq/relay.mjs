@@ -8,7 +8,7 @@ import * as z from 'zod/v4';
 import { parseCallback, postPinned, signedHeaders, validateSecret, verifyCallback } from './reference/webhook.mjs';
 import { GROUP_TOPIC, MEDIA_TOPIC, openChatStore, parseGroups } from './qq-chat.mjs';
 import { loadQqImage } from './qq-images.mjs';
-import { GROUP_MCP_INSTRUCTIONS, GROUP_REPLY_GUIDANCE, hasPrivateGroupTerms } from './qq-group-prompt.mjs';
+import { GROUP_MCP_INSTRUCTIONS, GROUP_REPLY_GUIDANCE } from './qq-group-prompt.mjs';
 
 const e = process.env;
 const port = Number(e.QQ_MCP_PORT || 4181);
@@ -64,7 +64,6 @@ async function onebot(action, payload, timeout=8000) {
 
 async function groupReply(args) {
   if (!args.text.trim()) return result({status:'empty_message'});
-  if (hasPrivateGroupTerms(args.text)) return result({status:'public_terms_blocked'});
   if (socket?.readyState !== WebSocket.OPEN) return result({status:'onebot_offline'});
   try {
     const login=await onebot('get_login_info',{},4000);
