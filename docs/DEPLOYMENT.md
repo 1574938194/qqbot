@@ -1,5 +1,7 @@
 # Linux Docker 部署
 
+要把 QQ 私聊接入 Dot，参见 [Dot QQ 中继部署](DOT_QQ_DEPLOYMENT.md) 和 [部署操作记录](DOT_QQ_OPERATIONS_LOG.md)。
+
 网络受限时可指定构建源，依赖仍使用锁文件中的固定版本：
 
 ```bash
