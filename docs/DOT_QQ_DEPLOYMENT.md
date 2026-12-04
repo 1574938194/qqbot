@@ -20,7 +20,7 @@ Cloudflare Access 的 SaaS OIDC 应用负责验证邮箱；Worker 只允许配�
 
 1. 使用 Ubuntu 24.04 LTS（amd64），安装 Docker、Node.js 24、cloudflared 和 python3-pil，按安装包清单校验后再导入 NapCat。原部署令 NapCat 的容器端口 `6099` 映射到宿主机 `127.0.0.1:3080`，`3000`、`3001` 映射到宿主机同号回环端口。持久化容器的 `/app/.config/QQ` 和 `/app/napcat/config`。仅通过 SSH 转发访问 WebUI，由账号本人完成扫码和手机确认。若重启后未自动上线，先查登录状态，再重新扫码。
 2. 在 NapCat 的 OneBot 网络配置启用 HTTP（容器内 `0.0.0.0:3000`）与 WebSocket 服务端（容器内 `0.0.0.0:3001`），为两者设同一个随机令牌，消息格式选数组，并关闭上报自身消息。保留宿主机的回环端口映射。测试带令牌的 HTTP `get_login_info` 和 WebSocket 是否可连。
-3. 将归档的 `relay.mjs`、`qq-chat.mjs`、`qq-images.mjs` 和 `qq-group-prompt.mjs` 放到 VPS 的 `/opt/qq-mcp-relay/`。按安装包清单检出固定版本的参考仓库；在其 `wechat-core-offline/` 下用 Node.js 24 执行 `npm ci --ignore-scripts`。将 `/opt/qq-mcp-relay/reference` 与 `/opt/qq-mcp-relay/node_modules` 分别指向参考仓库的 `wechat-core-offline` 目录和该目录的 `node_modules`。中继使用其中的 Webhook 签名、回调校验与网络地址限制代码，不运行微信服务。
+3. 将归档的 `relay.mjs`、`qq-chat.mjs` 和 `qq-images.mjs` 放到 VPS 的 `/opt/qq-mcp-relay/`。按安装包清单检出固定版本的参考仓库；在其 `wechat-core-offline/` 下用 Node.js 24 执行 `npm ci --ignore-scripts`。将 `/opt/qq-mcp-relay/reference` 与 `/opt/qq-mcp-relay/node_modules` 分别指向参考仓库的 `wechat-core-offline` 目录和该目录的 `node_modules`。中继使用其中的 Webhook 签名、回调校验与网络地址限制代码，不运行微信服务。
 4. 创建独立服务用户 `qq-mcp`，并给它权限写 `/var/lib/qq-mcp`（0700）。参照 [relay.env.example](../deploy/dot-qq/relay.env.example) 在 VPS 创建权限为 0600 的 `/etc/qq-mcp/relay.env`，只填本人 QQ、机器人 QQ、OneBot 令牌、允许的邮箱、Worker 主机名和随机签名密钥。使用 [systemd 示例](../deploy/dot-qq/systemd/) 启用中继；路径不一致时先调整 `ExecStart`。检查本机 `GET http://127.0.0.1:4181/healthz`：OneBot 连接成功会报告 `onebot_ws_connected: true`。
 
 ## Cloudflare 和 Dot
