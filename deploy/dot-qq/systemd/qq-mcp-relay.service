@@ -1,0 +1,24 @@
+[Unit]
+Description=QQ OneBot MCP relay
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qq-mcp
+Group=qq-mcp
+UMask=0077
+WorkingDirectory=/opt/qq-mcp-relay
+EnvironmentFile=/etc/qq-mcp/relay.env
+ExecStart=/opt/wechat-mcp-node/bin/node /opt/qq-mcp-relay/relay.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/qq-mcp
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target

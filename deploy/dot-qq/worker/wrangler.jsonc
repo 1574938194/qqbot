@@ -1,0 +1,11 @@
+{
+  "name": "qq-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "MCP_RESOURCE": "https://qq-mcp.example-account.workers.dev/mcp" },
+  "kv_namespaces": [ { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" } ],
+  "vpc_services": [ { "binding": "QQ_RELAY", "service_id": "00000000-0000-0000-0000-000000000000" } ]
+}
