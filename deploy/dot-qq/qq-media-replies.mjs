@@ -18,7 +18,7 @@ export function createMediaStore(db,{clock=Date.now,generationLimit=1,stickerLim
   const findUploadState=db.prepare('SELECT target,expires,status FROM qq_upload WHERE id=?');
   const findSend=db.prepare('SELECT digest,status FROM media_send WHERE key=?');
   const findTarget=db.prepare('SELECT 1 FROM media_send WHERE kind=? AND target=?');
-  const count=db.prepare('SELECT count(*) AS n FROM media_send WHERE kind=? AND exempt=0 AND ts>?');
+  const count=db.prepare('SELECT count(*) AS n FROM media_send WHERE kind=? AND exempt=0 AND ts>? AND target GLOB ?');
   const insert=db.prepare("INSERT INTO media_send VALUES (?,?,?,?,?,?,'unknown')");
   const getHash=(kind,anchor,asset)=>sha(JSON.stringify([kind,anchor,asset]));
 
@@ -61,7 +61,7 @@ export function createMediaStore(db,{clock=Date.now,generationLimit=1,stickerLim
         const saved=findSend.get(key);
         if(saved) return saved.digest===digest?saved.status:'key_conflict';
         if(findTarget.get(kind,target.ref)) return 'already_attempted';
-        if(!target.exempt&&count.get(kind,now-WINDOW).n>=quotas[kind]) return 'rate_limited';
+        if(!target.exempt&&count.get(kind,now-WINDOW,'group_'+target.groupId+'_*').n>=quotas[kind]) return 'rate_limited';
         insert.run(kind,target.ref,key,digest,now,Number(target.exempt));
         return 'reserved';
       } finally {db.exec('COMMIT');}

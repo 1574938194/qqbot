@@ -33,17 +33,21 @@ test('real @ wins; probability applies to ordinary messages and groups require o
   assert.throws(()=>parseGroups('not-a-qq-group'));
 });
 
-test('mentions and random replies across groups share a rolling quota, excluding admin',()=>{
+test('mentions and sampled text share a quota within each group, not across groups',()=>{
   const {chat,keep,advance}=setup();
   keep(group(1,'10003',G1,[text('sample')]));
   assert.equal(chat.reserve('group_'+G1+'_1','sample-key','回复一').status,'reserved');
   advance(1000);
-  keep(group(2,'10004',G2,[at(BOT),text('mention')]));
-  keep(group(3,'10005',G2,[at(BOT),text('waiting')]));
-  assert.equal(chat.reserve('group_'+G2+'_2','mention-key','回复二').status,'reserved');
+  keep(group(2,'10004',G1,[at(BOT),text('mention')]));
+  keep(group(3,'10005',G1,[at(BOT),text('waiting')]));
+  assert.equal(chat.reserve('group_'+G1+'_2','mention-key','回复二').status,'reserved');
   keep(group(7,'10003',G1,[at(BOT),text('文字限额已满仍可处理图片回复')]));
   assert.equal(chat.get('group_'+G1+'_7').trigger,'mention');
-  assert.equal(chat.reserve('group_'+G2+'_3','second-mention-key','还在上一分钟').status,'rate_limited');
+  assert.equal(chat.reserve('group_'+G1+'_3','second-mention-key','还在上一分钟').status,'rate_limited');
+  for(const id of [10,11,12])keep(group(id,'10003',G2,[at(BOT),text('另一个群')]));
+  assert.equal(chat.reserve('group_'+G2+'_10','other-group-10','另一个群有名额').status,'reserved');
+  assert.equal(chat.reserve('group_'+G2+'_11','other-group-11','还有一条').status,'reserved');
+  assert.equal(chat.reserve('group_'+G2+'_12','other-group-12','超过群额度').status,'rate_limited');
   for (const id of [4,5,6]) {
     keep(group(id,OWNER,G1,[at(BOT),text('管理员')]));
     assert.equal(chat.reserve('group_'+G1+'_'+id,'admin-key-'+id,'不限额').status,'reserved');
@@ -52,7 +56,17 @@ test('mentions and random replies across groups share a rolling quota, excluding
   assert.equal(chat.reserve('group_'+G1+'_1','other-key','换一个键').status,'already_attempted');
   assert.equal(chat.reserve('group_'+G2+'_2','sample-key','更改收件人').status,'key_conflict');
   advance(WINDOW_MS-1000);
-  assert.equal(chat.reserve('group_'+G2+'_3','second-mention-key','滑动窗口已释放一个额度').status,'reserved');
+  assert.equal(chat.reserve('group_'+G1+'_3','second-mention-key','滑动窗口已释放一个额度').status,'reserved');
+  assert.equal(chat.reserve('group_'+G2+'_12','other-group-12','另一个群窗口还没到').status,'rate_limited');
+});
+
+test('a busy group does not consume another group’s event admission budget',()=>{
+  const {chat,keep}=setup();
+  for(let i=1;i<=9;i++)keep(group(i,'10003',G1,[at(BOT),text('测试')]));
+  assert.ok(chat.get('group_'+G1+'_8'));
+  assert.equal(chat.get('group_'+G1+'_9'),null);
+  keep(group(10,'10003',G2,[at(BOT),text('另一个群')]));
+  assert.ok(chat.get('group_'+G2+'_10'));
 });
 
 test('context stays inside one group and prioritizes the quoted message and relevant words',()=>{

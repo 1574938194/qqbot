@@ -4,14 +4,17 @@ import { createHash, createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createFavoriteCatalog, createMediaStore, readImageUpload } from './qq-media-replies.mjs';
 
-test('sticker and generated image limits are independent and survive idempotent retries',()=>{
+test('sticker and generated image limits are independent by group and type',()=>{
   const db=new DatabaseSync(':memory:');let now=10000;
   const m=createMediaStore(db,{clock:()=>now});
-  const group=(n,exempt=false)=>({ref:'group_'+n,groupId:'12345',exempt});
+  const group=(n,exempt=false,groupId='12345')=>({ref:'group_'+groupId+'_'+n,groupId,exempt});
   for(let i=0;i<3;i++) assert.equal(m.reserve('sticker',group(i),''+i,'asset','sticker-'+i),'reserved');
   assert.equal(m.reserve('sticker',group(3),'3','asset','sticker-3'),'rate_limited');
   assert.equal(m.reserve('generated',group(0),'upload','upload','generated-0'),'reserved');
   assert.equal(m.reserve('generated',group(4),'other','other','generated-1'),'rate_limited');
+  assert.equal(m.reserve('sticker',group(0,false,'12346'),'other-0','asset','other-sticker-0'),'reserved');
+  assert.equal(m.reserve('generated',group(0,false,'12346'),'other-upload','other-upload','other-generated-0'),'reserved');
+  assert.equal(m.reserve('generated',group(1,false,'12346'),'other-upload1','other-upload1','other-generated-1'),'rate_limited');
   assert.equal(m.reserve('sticker',group(5,true),'5','asset','admin-sticker'),'reserved');
   assert.equal(m.reserve('generated',group(5,true),'upload5','upload5','admin-image'),'reserved');
   m.finish('sticker-0','onebot_accepted');

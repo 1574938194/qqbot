@@ -185,7 +185,7 @@ function serialize(fn) {
   return p;
 }
 const handler = createMcpHandler(() => {
-  const m = new McpServer({ name: 'qq-mcp-relay', version: '0.3.0' });
+  const m = new McpServer({ name: 'qq-mcp-relay', version: '0.3.1' });
   m.server.registerCapabilities({ events: {} });
   m.registerTool('list_recent_qq_messages', { description: 'Read recent incoming owner QQ private text.', inputSchema: z.object({ limit: z.number().int().min(1).max(50).default(20) }).strict(), annotations: { readOnlyHint: true } }, ({limit}) => result({ messages: db.prepare('SELECT id AS message_id, text, arrived, delivery FROM inbox ORDER BY arrived DESC, rowid DESC LIMIT ?').all(limit) }));
   m.registerTool('send_qq_reply', { description: 'Reply in the owner QQ private conversation to an existing message ID. Reuse the same idempotency key when checking an uncertain send.', inputSchema: z.object({ message_id: z.string().max(80), text: z.string().min(1).max(3000), idempotency_key: z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/) }).strict() }, reply);
@@ -204,7 +204,7 @@ const handler = createMcpHandler(() => {
     try{const img=await favoriteBytes(args.sticker_id,'photo');return img?{content:[{type:'image',mimeType:'image/jpeg',data:img.toString('base64')}]}:result({status:'sticker_not_found'});}
     catch{return result({status:'sticker_unavailable'});}finally{mediaInFlight--;}
   });
-  m.registerTool('send_qq_sticker',{description:'Send one favorite sticker to the existing QQ event or admin private message. Normal group recipients share three stickers per rolling minute, independent of other replies.',inputSchema:z.object({...refFields,sticker_id:assetId,idempotency_key:sendKey}).strict().refine(oneRef)},async args=>{
+  m.registerTool('send_qq_sticker',{description:'Send one favorite sticker to the existing QQ event or admin private message. Each group has its own rolling quota of three stickers per minute, independent of other reply types; admin-triggered replies are exempt.',inputSchema:z.object({...refFields,sticker_id:assetId,idempotency_key:sendKey}).strict().refine(oneRef)},async args=>{
     const anchor=args.event_id??args.message_id;
     const seen=media.prior('sticker',anchor,args.sticker_id,args.idempotency_key);
     if(seen) return result({status:seen});
@@ -222,7 +222,7 @@ const handler = createMcpHandler(() => {
     return result({status:record.status,upload_id:record.id,upload_url:'https://'+host+IMAGE_UPLOAD_PREFIX+record.id,upload_token:record.token,max_bytes:MAX_IMAGE_UPLOAD,expires_at:new Date(record.expires).toISOString()});
   });
   m.registerTool('get_qq_image_upload_status',{description:'Read the status of a generated image upload.',inputSchema:z.object({upload_id:uploadId}).strict(),annotations:{readOnlyHint:true}},args=>result({status:media.upload(args.upload_id)?.status??'upload_not_found_or_expired'}));
-  m.registerTool('send_qq_generated_image',{description:'Send one uploaded generated image to the bound group or admin private target. The generated image quota is separate from text and stickers.',inputSchema:z.object({upload_id:uploadId,idempotency_key:sendKey}).strict()},async args=>{
+  m.registerTool('send_qq_generated_image',{description:'Send one uploaded generated image to the bound group or admin private target. Generated image quotas are independent per group and separate from text and stickers.',inputSchema:z.object({upload_id:uploadId,idempotency_key:sendKey}).strict()},async args=>{
     const seen=media.prior('generated',args.upload_id,args.upload_id,args.idempotency_key);
     if(seen) return result({status:seen});
     const uploaded=media.upload(args.upload_id,true);
@@ -245,7 +245,7 @@ const handler = createMcpHandler(() => {
     const row=chat.get(args.event_id);
     return row?.group_id?result({messages:chat.context(row,args.limit)}):result({status:'invalid_or_expired_event'});
   });
-  m.registerTool('send_qq_group_reply',{description:'Send one plain-text reply to the allowlisted group attached to a live event. Mention and sampled replies share a rolling quota of two per minute except the configured admin. The same idempotency key identifies the same send attempt.',inputSchema:z.object({event_id:eventId,text:z.string().min(1).max(600),idempotency_key:z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/)}).strict()},groupReply);
+  m.registerTool('send_qq_group_reply',{description:'Send one plain-text reply to the allowlisted group attached to a live event. Within each group, mention and sampled text replies share a rolling quota of two per minute, except the configured admin.',inputSchema:z.object({event_id:eventId,text:z.string().min(1).max(600),idempotency_key:z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/)}).strict()},groupReply);
   m.server.setRequestHandler('events/list', { params: z.object({}).passthrough(), result: anyResult }, async () => ({ events: [def,mediaDef,groupDef] }));
   m.server.setRequestHandler('events/subscribe', { params: subInput, result: anyResult }, p => serialize(async () => {
     const { url, secret } = p.delivery;

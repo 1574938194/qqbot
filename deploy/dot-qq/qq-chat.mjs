@@ -62,14 +62,14 @@ export function openChatStore(db, {owner, bot, groups = new Set(), chance = 1000
     'CREATE TABLE IF NOT EXISTS chat_subscription(topic TEXT PRIMARY KEY,data TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS group_invite_attempt(flag_hash TEXT PRIMARY KEY,ts INTEGER NOT NULL);'
   );
-  const count = db.prepare('SELECT count(*) AS n FROM group_send WHERE exempt=0 AND ts>?');
+  const count = db.prepare('SELECT count(*) AS n FROM group_send WHERE exempt=0 AND ts>? AND event_id GLOB ?');
   const findEvent = db.prepare('SELECT * FROM chat_event WHERE id=?');
   const prior = db.prepare('SELECT * FROM group_send WHERE key=?');
   const priorEvent = db.prepare('SELECT * FROM group_send WHERE event_id=?');
   const eventAdd = db.prepare("INSERT OR IGNORE INTO chat_event VALUES (?,?,?,?,?,?,?,?,?,?,'pending')");
   const contextAdd = db.prepare('INSERT OR IGNORE INTO group_context VALUES (?,?,?,?,?,?,?)');
   const trimGroup = db.prepare('DELETE FROM group_context WHERE group_id=? AND rowid NOT IN (SELECT rowid FROM group_context WHERE group_id=? ORDER BY ts DESC,rowid DESC LIMIT 80)');
-  const groupBusy = db.prepare("SELECT count(*) AS n FROM chat_event WHERE group_id IS NOT NULL AND sender!=? AND ts>? AND delivery IN ('pending','sending')");
+  const groupBusy = db.prepare("SELECT count(*) AS n FROM chat_event WHERE group_id=? AND sender!=? AND ts>? AND delivery IN ('pending','sending')");
   const getSubscription = db.prepare('SELECT data FROM chat_subscription WHERE topic=?');
   function isActive(row) { return row && row.ts>clock()-EVENT_MS && (row.group_id===null ? row.sender===owner : groups.has(row.group_id)); }
 
@@ -102,7 +102,7 @@ export function openChatStore(db, {owner, bot, groups = new Set(), chance = 1000
       trimGroup.run(group,group);
       if (!activeTopic(GROUP_TOPIC)) return;
       if (!item.mentioned && ((randomMode === 'images' && !item.images.length) || roll() >= chance)) return;
-      if (sender !== owner && groupBusy.get(owner,time-WINDOW_MS).n >= 8) return;
+      if (sender !== owner && groupBusy.get(group,owner,time-WINDOW_MS).n >= 8) return;
       eventAdd.run('group_'+group+'_'+msg,GROUP_TOPIC,group,msg,sender,item.text,JSON.stringify(item.images),item.mentioned?'mention':'sample',item.quote,time);
     },
     get(id) { const row=findEvent.get(id); return isActive(row) ? {...row, images:JSON.parse(row.images)} : null; },
@@ -122,7 +122,7 @@ export function openChatStore(db, {owner, bot, groups = new Set(), chance = 1000
         const row=findEvent.get(id);
         if (!isActive(row) || row.group_id===null) return {status:'invalid_or_expired_event'};
         const now=clock();const exempt=row.sender===owner;
-        if (!exempt && count.get(now-WINDOW_MS).n>=2) return {status:'rate_limited'};
+        if (!exempt && count.get(now-WINDOW_MS,'group_'+row.group_id+'_*').n>=2) return {status:'rate_limited'};
         db.prepare("INSERT INTO group_send VALUES (?,?,?,?,?,'unknown')").run(id,key,digest,now,Number(exempt));
         return {status:'reserved',row};
       } finally { db.exec('COMMIT'); }
