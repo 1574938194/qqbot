@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 import OAuthProvider from '@cloudflare/workers-oauth-provider';
 import { handleAccessRequest } from './access-handler';
-import { forwardAuthenticatedMcp } from '../../qq-worker-forward.mjs';
+import { forwardAuthenticatedMcp, forwardQqImageUpload } from '../../qq-worker-forward.mjs';
 
 const oauth = new OAuthProvider({
   apiHandler: { fetch: forwardAuthenticatedMcp },
@@ -19,6 +19,7 @@ export default {
     if (!required.every(key => Boolean(bindings[key]))) {
       return new Response('QQ MCP authorization is not configured.', { status: 503, headers: { 'Cache-Control': 'no-store' } });
     }
+    if (new URL(request.url).pathname.startsWith('/qq-image-upload/')) return forwardQqImageUpload(request, bindings);
     if (request.method === 'GET' && new URL(request.url).pathname === '/.well-known/oauth-protected-resource') {
       const resource = new URL(bindings.MCP_RESOURCE);
       const metadata = new URL('/.well-known/oauth-protected-resource' + resource.pathname, resource.origin);

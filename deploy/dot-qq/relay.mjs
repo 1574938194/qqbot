@@ -7,7 +7,8 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import * as z from 'zod/v4';
 import { parseCallback, postPinned, signedHeaders, validateSecret, verifyCallback } from './reference/webhook.mjs';
 import { GROUP_TOPIC, MEDIA_TOPIC, openChatStore, parseGroups } from './qq-chat.mjs';
-import { loadQqImage } from './qq-images.mjs';
+import { checkedImageUrl, getQqImageBytes, loadQqImage, normalizeQqImage } from './qq-images.mjs';
+import { createFavoriteCatalog, createMediaStore, IMAGE_UPLOAD_PREFIX, MAX_IMAGE_UPLOAD, readImageUpload } from './qq-media-replies.mjs';
 
 const e = process.env;
 const port = Number(e.QQ_MCP_PORT || 4181);
@@ -28,6 +29,7 @@ const db = new DatabaseSync(join(state, 'qq-relay.sqlite3'));
 db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, text TEXT NOT NULL, arrived INTEGER NOT NULL, delivery TEXT NOT NULL DEFAULT 'pending'); CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY, digest TEXT NOT NULL, status TEXT NOT NULL); CREATE TABLE IF NOT EXISTS subscription(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL);");
 const groups = parseGroups(e.QQ_ALLOWED_GROUPS);
 const chat = openChatStore(db,{owner,bot,groups,chance:Number(e.QQ_GROUP_SAMPLE_PPM ?? 10000),randomMode:e.QQ_GROUP_RANDOM_MODE ?? 'all'});
+const media = createMediaStore(db,{generationLimit:Number(e.QQ_GROUP_GENERATED_IMAGE_LIMIT ?? 1),signingKey:e.QQ_WORKER_SIGNING_KEY});
 const keys = configured && accessConfigured ? createRemoteJWKSet(new URL('/cdn-cgi/access/certs', issuer), { timeoutDuration: 5000 }) : null;
 const topic = 'qq.owner_text';
 function subscriptionId(url,name=topic) {
@@ -59,6 +61,69 @@ async function onebot(action, payload, timeout=8000) {
     body:JSON.stringify(payload),signal:AbortSignal.timeout(timeout) });
   if (!r.ok) throw new Error('OneBot request failed');
   return await r.json();
+}
+
+const favorites = createFavoriteCatalog({validateUrl:checkedImageUrl,listFaces:async()=>{
+  const faces=await onebot('fetch_custom_face',{count:100});
+  if (faces.retcode!==0) throw new Error('OneBot favorite sticker listing failed');
+  return faces.data;
+}});
+
+function targetFromArgs(args) {
+  if(args.event_id) {
+    const row=chat.get(args.event_id);
+    if(!row) return null;
+    if(row.group_id) return {ref:row.id,groupId:row.group_id,exempt:row.sender===owner};
+    return {ref:'private_'+row.msg_id,groupId:null,exempt:true};
+  }
+  if(args.message_id && db.prepare('SELECT 1 FROM inbox WHERE id=?').get(args.message_id)) return {ref:'private_'+args.message_id,groupId:null,exempt:true};
+  return null;
+}
+
+async function availableBot() {
+  if(socket?.readyState!==WebSocket.OPEN) return 'onebot_offline';
+  try {const v=await onebot('get_login_info',{},4000);return v.retcode===0&&String(v.data?.user_id)===bot?null:'bot_identity_unverified';}
+  catch{return 'bot_identity_unverified';}
+}
+
+async function sendImage(kind,target,anchor,asset,key,image,uploadId) {
+  const state=media.reserve(kind,target,anchor,asset,key);
+  if(state!=='reserved') return result({status:state});
+  let status='unknown';
+  try {
+    const segments=[{type:'image',data:{file:'base64://'+Buffer.from(image).toString('base64')}}];
+    const body=target.groupId?{group_id:Number(target.groupId),message:segments}:{user_id:Number(owner),message:segments};
+    const sent=await onebot(target.groupId?'send_group_msg':'send_private_msg',body,10000);
+    if(sent.retcode===0&&sent.status==='ok') status='onebot_accepted';
+  } catch {}
+  media.finish(key,status,uploadId);
+  return result({status});
+}
+
+async function favoriteBytes(stickerId,mode) {
+  const sticker=await favorites.get(stickerId);
+  return sticker?await normalizeQqImage(await getQqImageBytes(sticker.url),mode):null;
+}
+
+async function receiveUpload(req,res,route) {
+  const id=route.slice(IMAGE_UPLOAD_PREFIX.length);
+  if(!configured||!workerKey||!/^[a-f0-9]{32}$/.test(id)) {res.writeHead(404).end();return;}
+  if(req.method!=='PUT') {res.writeHead(405,{Allow:'PUT'}).end();return;}
+  const auth=typeof req.headers.authorization==='string'?req.headers.authorization:'';
+  if(!auth.startsWith('Bearer ')||!media.checkUpload(id,auth.slice(7))){res.writeHead(401).end();return;}
+  const len=Number(req.headers['content-length']);const digest=req.headers['x-content-sha256'];
+  if(!Number.isSafeInteger(len)||len<1||req.headers['content-type']!=='application/octet-stream'||typeof digest!=='string'||!/^[a-f0-9]{64}$/.test(digest)){res.writeHead(400).end();return;}
+  if(len>MAX_IMAGE_UPLOAD){res.writeHead(413).end();return;}
+  if(mediaInFlight>=1){res.writeHead(503,{'Retry-After':'2'}).end();return;}
+  if(!media.claimUpload(id)){res.writeHead(409).end();return;}
+  mediaInFlight++;
+  res.setHeader('Content-Type','application/json');
+  try {
+    const img=await normalizeQqImage(await readImageUpload(req,len,digest));
+    if(!media.completeUpload(id,img)){res.writeHead(410).end();return;}
+    res.writeHead(201).end(JSON.stringify({status:'ready',upload_id:id}));
+  } catch {media.completeUpload(id,null);res.writeHead(422).end(JSON.stringify({status:'bad_image_or_checksum'}));}
+  finally {mediaInFlight--;}
 }
 
 async function groupReply(args) {
@@ -120,11 +185,53 @@ function serialize(fn) {
   return p;
 }
 const handler = createMcpHandler(() => {
-  const m = new McpServer({ name: 'qq-mcp-relay', version: '0.2.2' });
+  const m = new McpServer({ name: 'qq-mcp-relay', version: '0.3.0' });
   m.server.registerCapabilities({ events: {} });
   m.registerTool('list_recent_qq_messages', { description: 'Read recent incoming owner QQ private text.', inputSchema: z.object({ limit: z.number().int().min(1).max(50).default(20) }).strict(), annotations: { readOnlyHint: true } }, ({limit}) => result({ messages: db.prepare('SELECT id AS message_id, text, arrived, delivery FROM inbox ORDER BY arrived DESC, rowid DESC LIMIT ?').all(limit) }));
   m.registerTool('send_qq_reply', { description: 'Reply in the owner QQ private conversation to an existing message ID. Reuse the same idempotency key when checking an uncertain send.', inputSchema: z.object({ message_id: z.string().max(80), text: z.string().min(1).max(3000), idempotency_key: z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/) }).strict() }, reply);
   const eventId=z.string().regex(/^(media_-?[0-9]{1,16}|group_[0-9]{5,15}_-?[0-9]{1,16})$/);
+  const assetId=z.string().regex(/^[a-f0-9]{24}$/);
+  const uploadId=z.string().regex(/^[a-f0-9]{32}$/);
+  const sendKey=z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/);
+  const refFields={event_id:eventId.optional(),message_id:z.string().regex(/^-?[0-9]{1,16}$/).optional()};
+  const oneRef=args=>Boolean(args.event_id)!==Boolean(args.message_id);
+  m.registerTool('list_qq_stickers',{description:'List stickers from the bot account’s QQ favorites without exposing raw image URLs.',inputSchema:z.object({limit:z.number().int().min(1).max(30).default(15),offset:z.number().int().min(0).max(100).default(0)}).strict(),annotations:{readOnlyHint:true}},async({limit,offset})=>{
+    try{return result(await favorites.list(offset,limit));}catch{return result({status:'favorite_stickers_unavailable'});}
+  });
+  m.registerTool('get_qq_sticker_preview',{description:'Return a static image preview of one sticker from the bot’s favorites.',inputSchema:z.object({sticker_id:assetId}).strict(),annotations:{readOnlyHint:true}},async args=>{
+    if(mediaInFlight>=1) return result({status:'image_busy'});
+    mediaInFlight++;
+    try{const img=await favoriteBytes(args.sticker_id,'photo');return img?{content:[{type:'image',mimeType:'image/jpeg',data:img.toString('base64')}]}:result({status:'sticker_not_found'});}
+    catch{return result({status:'sticker_unavailable'});}finally{mediaInFlight--;}
+  });
+  m.registerTool('send_qq_sticker',{description:'Send one favorite sticker to the existing QQ event or admin private message. Normal group recipients share three stickers per rolling minute, independent of other replies.',inputSchema:z.object({...refFields,sticker_id:assetId,idempotency_key:sendKey}).strict().refine(oneRef)},async args=>{
+    const anchor=args.event_id??args.message_id;
+    const seen=media.prior('sticker',anchor,args.sticker_id,args.idempotency_key);
+    if(seen) return result({status:seen});
+    const target=targetFromArgs(args);if(!target) return result({status:'invalid_or_expired_event'});
+    const offline=await availableBot();if(offline)return result({status:offline});
+    if(mediaInFlight>=1)return result({status:'image_busy'});
+    mediaInFlight++;
+    try{const img=await favoriteBytes(args.sticker_id,'sticker');if(!img)return result({status:'sticker_not_found'});return await sendImage('sticker',target,anchor,args.sticker_id,args.idempotency_key,img);}
+    catch{return result({status:'sticker_unavailable'});}finally{mediaInFlight--;}
+  });
+  m.registerTool('begin_qq_image_upload',{description:'Reserve a short-lived upload for one image generated outside the relay. Use the returned HTTPS URL with PUT, octet-stream, Bearer token and x-content-sha256. Takes one live group event or existing admin private message ID.',inputSchema:z.object(refFields).strict().refine(oneRef)},args=>{
+    if(!workerKey) return result({status:'upload_not_configured'});
+    const target=targetFromArgs(args);if(!target) return result({status:'invalid_or_expired_event'});
+    const record=media.begin(target);if(record.status!=='upload_ready')return result({status:record.status});
+    return result({status:record.status,upload_id:record.id,upload_url:'https://'+host+IMAGE_UPLOAD_PREFIX+record.id,upload_token:record.token,max_bytes:MAX_IMAGE_UPLOAD,expires_at:new Date(record.expires).toISOString()});
+  });
+  m.registerTool('get_qq_image_upload_status',{description:'Read the status of a generated image upload.',inputSchema:z.object({upload_id:uploadId}).strict(),annotations:{readOnlyHint:true}},args=>result({status:media.upload(args.upload_id)?.status??'upload_not_found_or_expired'}));
+  m.registerTool('send_qq_generated_image',{description:'Send one uploaded generated image to the bound group or admin private target. The generated image quota is separate from text and stickers.',inputSchema:z.object({upload_id:uploadId,idempotency_key:sendKey}).strict()},async args=>{
+    const seen=media.prior('generated',args.upload_id,args.upload_id,args.idempotency_key);
+    if(seen) return result({status:seen});
+    const uploaded=media.upload(args.upload_id,true);
+    if(!uploaded)return result({status:'upload_not_found_or_expired'});
+    if(uploaded.status!=='ready'||!uploaded.image)return result({status:'upload_not_ready'});
+    if(uploaded.target.groupId&&!groups.has(uploaded.target.groupId))return result({status:'invalid_or_expired_event'});
+    const offline=await availableBot();if(offline)return result({status:offline});
+    return await sendImage('generated',uploaded.target,args.upload_id,args.upload_id,args.idempotency_key,uploaded.image,args.upload_id);
+  });
   m.registerTool('get_qq_event_image',{description:'Return one QQ image from a current owner-private or allowlisted group event as MCP image content.',inputSchema:z.object({event_id:eventId,image_index:z.number().int().min(1).max(3).default(1)}).strict(),annotations:{readOnlyHint:true}},async args=>{
     const image=chat.get(args.event_id)?.images[args.image_index-1];
     if (!image) return result({status:'image_not_found_or_expired'});
@@ -190,7 +297,8 @@ if (qqConfigured) {
   connect();
   chat.recover();
   chat.cleanup();
-  setInterval(()=>chat.cleanup(),60_000);
+  media.cleanup();
+  setInterval(()=>{chat.cleanup();media.cleanup();},60_000);
   for (const name of [GROUP_TOPIC,MEDIA_TOPIC]) {
     let busy=false,retry=0;
     setInterval(async()=>{
@@ -246,6 +354,7 @@ http.createServer({ requestTimeout: 15000 }, async (req, res) => {
     if (req.method === 'GET' && req.url === '/healthz' && req.headers.host === '127.0.0.1:' + port) {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ configured, qq_configured: qqConfigured, onebot_ws_connected: socket?.readyState === WebSocket.OPEN, enabled_qq_groups:groups.size })); return;
     }
+    if (req.url?.startsWith(IMAGE_UPLOAD_PREFIX)) {await receiveUpload(req,res,req.url);return;}
     if (req.url !== '/mcp') { res.writeHead(404).end(); return; }
     if (!configured) { res.writeHead(403).end(); return; }
     try {

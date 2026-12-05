@@ -1,12 +1,13 @@
 const encoder = new TextEncoder();
 const signedHeaders = new Set(['accept', 'content-type', 'mcp-protocol-version', 'mcp-method', 'mcp-name']);
 const MAX_RPC_BYTES = 65536;
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 function b64(data) {
   return btoa(String.fromCharCode(...data)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-async function readRpcBody(request) {
+async function readRpcBody(request, limit=MAX_RPC_BYTES) {
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks = [];
@@ -16,7 +17,7 @@ async function readRpcBody(request) {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_RPC_BYTES) {
+      if (size > limit) {
         await reader.cancel().catch(() => {});
         return null;
       }
@@ -27,6 +28,33 @@ async function readRpcBody(request) {
   let pos = 0;
   for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.byteLength; }
   return body;
+}
+
+export async function forwardQqImageUpload(request,env) {
+  const url=new URL(request.url);
+  if(url.origin!==new URL(env.MCP_RESOURCE).origin || url.search || !/^[/]qq-image-upload[/][a-f0-9]{32}$/.test(url.pathname)) return new Response(null,{status:404});
+  if(request.method!=='PUT') return new Response(null,{status:405,headers:{Allow:'PUT'}});
+  const token=request.headers.get('authorization')??'';
+  const hash=request.headers.get('x-content-sha256')??'';
+  const size=Number(request.headers.get('content-length'));
+  const cred=/^Bearer ([0-9]{10})[.]([a-f0-9]{64})$/.exec(token);
+  const signingKey=env.QQ_WORKER_SIGNING_KEY;
+  if(!cred||!/^[a-f0-9]{64}$/.test(signingKey??'')||Number(cred[1])<=Date.now()/1000) return new Response(null,{status:401});
+  const key=await crypto.subtle.importKey('raw',encoder.encode(signingKey),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+  const id=url.pathname.split('/').at(-1);
+  const sig=Uint8Array.from(cred[2].match(/../g),part=>parseInt(part,16));
+  if(!await crypto.subtle.verify('HMAC',key,sig,encoder.encode('qq-image-upload:v1:'+id+':'+cred[1]))) return new Response(null,{status:401});
+  if(!/^[a-f0-9]{64}$/.test(hash) || !Number.isSafeInteger(size) || size<1 || request.headers.get('content-type')!=='application/octet-stream') return new Response(null,{status:400});
+  if(size>MAX_UPLOAD_BYTES) return new Response(null,{status:413});
+  let bytes;
+  try{bytes=await readRpcBody(request,size);}catch{return new Response(null,{status:400});}
+  if(!bytes || bytes.length!==size) return new Response(null,{status:400});
+  try {
+    const upstream=new Request('http://127.0.0.1:4181'+url.pathname,{method:'PUT',redirect:'manual',body:bytes,headers:{authorization:token,'x-content-sha256':hash,'content-type':'application/octet-stream','content-length':String(size)}});
+    const response=await env.QQ_RELAY.fetch(upstream);
+    if(response.status>=300&&response.status<400) return new Response(null,{status:502});
+    return response;
+  } catch {return new Response(null,{status:502});}
 }
 
 // Use only as apiHandler.fetch inside Cloudflare's OAuthProvider. Its

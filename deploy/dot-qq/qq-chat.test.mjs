@@ -41,6 +41,8 @@ test('mentions and random replies across groups share a rolling quota, excluding
   keep(group(2,'10004',G2,[at(BOT),text('mention')]));
   keep(group(3,'10005',G2,[at(BOT),text('waiting')]));
   assert.equal(chat.reserve('group_'+G2+'_2','mention-key','回复二').status,'reserved');
+  keep(group(7,'10003',G1,[at(BOT),text('文字限额已满仍可处理图片回复')]));
+  assert.equal(chat.get('group_'+G1+'_7').trigger,'mention');
   assert.equal(chat.reserve('group_'+G2+'_3','second-mention-key','还在上一分钟').status,'rate_limited');
   for (const id of [4,5,6]) {
     keep(group(id,OWNER,G1,[at(BOT),text('管理员')]));

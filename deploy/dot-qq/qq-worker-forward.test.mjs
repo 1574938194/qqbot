@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { forwardAuthenticatedMcp } from './qq-worker-forward.mjs';
+import { forwardAuthenticatedMcp, forwardQqImageUpload } from './qq-worker-forward.mjs';
 
 const url = 'https://qq-mcp.example-account.workers.dev/mcp';
 const email = 'owner@example.org';
@@ -52,4 +52,19 @@ test('bounds RPC bodies and rejects redirects from the private origin', async ()
   assert.equal(requests, 0);
   assert.equal((await forwardAuthenticatedMcp(request(), env, ctx)).status, 502);
   assert.equal(requests, 1);
+});
+
+test('image uploads require a valid path-bound signature before contacting the origin',async()=>{
+  const id='a'.repeat(32), stamp=String(Math.floor(Date.now()/1000)+60);
+  const hex=createHmac('sha256',key).update('qq-image-upload:v1:'+id+':'+stamp).digest('hex');
+  const prefix=new URL(url).origin+'/qq-image-upload/';
+  let calls=0;
+  const env={MCP_RESOURCE:url,QQ_WORKER_SIGNING_KEY:key,QQ_RELAY:{async fetch(req){calls++;assert.equal(new URL(req.url).pathname,'/qq-image-upload/'+id);assert.equal(req.redirect,'manual');assert.equal(await req.text(),'test');return new Response(null,{status:201});}}};
+  const put=(target,token,bytes='4')=>new Request(prefix+target,{method:'PUT',headers:{authorization:'Bearer '+token,'content-type':'application/octet-stream','content-length':bytes,'x-content-sha256':'a'.repeat(64)},body:'test'});
+  assert.equal((await forwardQqImageUpload(put('b'.repeat(32),stamp+'.'+hex),env)).status,401);
+  assert.equal((await forwardQqImageUpload(put(id,stamp+'.'+hex,'8388609'),env)).status,413);
+  assert.equal((await forwardQqImageUpload(put(id,stamp+'.'+hex,'3'),env)).status,400);
+  assert.equal(calls,0);
+  assert.equal((await forwardQqImageUpload(put(id,stamp+'.'+hex),env)).status,201);
+  assert.equal(calls,1);
 });

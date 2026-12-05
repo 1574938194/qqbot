@@ -102,7 +102,7 @@ export function openChatStore(db, {owner, bot, groups = new Set(), chance = 1000
       trimGroup.run(group,group);
       if (!activeTopic(GROUP_TOPIC)) return;
       if (!item.mentioned && ((randomMode === 'images' && !item.images.length) || roll() >= chance)) return;
-      if (sender !== owner && (count.get(time-WINDOW_MS).n >= 2 || groupBusy.get(owner,time-WINDOW_MS).n >= 8)) return;
+      if (sender !== owner && groupBusy.get(owner,time-WINDOW_MS).n >= 8) return;
       eventAdd.run('group_'+group+'_'+msg,GROUP_TOPIC,group,msg,sender,item.text,JSON.stringify(item.images),item.mentioned?'mention':'sample',item.quote,time);
     },
     get(id) { const row=findEvent.get(id); return isActive(row) ? {...row, images:JSON.parse(row.images)} : null; },

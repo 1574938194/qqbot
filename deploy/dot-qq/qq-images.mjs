@@ -8,13 +8,24 @@ const MAX_JPEG = 600 * 1024;
 const CCDN = ['qpic.cn', 'gtimg.cn', 'multimedia.nt.qq.com.cn', 'gchat.qq.com'];
 const converter =
 `import io,sys,warnings
-from PIL import Image,ImageOps
+from PIL import Image,ImageOps,ImageSequence
 warnings.simplefilter('error',Image.DecompressionBombWarning)
 Image.MAX_IMAGE_PIXELS=12_000_000
 data=sys.stdin.buffer.read(8388609)
 if len(data)>8388608: raise ValueError('oversized image')
 with Image.open(io.BytesIO(data)) as src:
  if src.format not in {'JPEG','PNG','WEBP','GIF'}: raise ValueError('unsupported format')
+ if len(sys.argv)>1 and sys.argv[1]=='sticker' and src.format=='GIF' and getattr(src,'is_animated',False):
+  count=src.n_frames
+  if count<=32 and src.width*src.height*count<=12_000_000:
+   frames=[]; durations=[]
+   for frame in ImageSequence.Iterator(src):
+    picture=frame.convert('RGBA');picture.thumbnail((512,512));frames.append(picture)
+    durations.append(max(30,min(3000,int(frame.info.get('duration',100)))))
+   gif=io.BytesIO()
+   frames[0].save(gif,format='GIF',save_all=True,append_images=frames[1:],duration=durations,loop=0,optimize=True,disposal=2)
+   if gif.tell()<=614400:
+    sys.stdout.buffer.write(gif.getvalue());sys.exit(0)
  src.seek(0)
  image=ImageOps.exif_transpose(src).convert('RGB')
  image.thumbnail((1024,1024))
@@ -76,10 +87,10 @@ export async function getQqImageBytes(start) {
   throw new Error('too many image redirects');
 }
 
-export function normalizeQqImage(bytes) {
+export function normalizeQqImage(bytes, mode='photo') {
   if (!Buffer.isBuffer(bytes) || bytes.length>MAX_INPUT || !bytes.length) return Promise.reject(new Error('invalid image size'));
   return new Promise((resolve,reject)=>{
-    const job=spawn('/usr/bin/python3',['-c',converter],{stdio:['pipe','pipe','ignore'],signal:AbortSignal.timeout(6000)});
+    const job=spawn('/usr/bin/python3',['-c',converter,mode],{stdio:['pipe','pipe','ignore'],signal:AbortSignal.timeout(6000)});
     let len=0;const chunks=[];
     job.stdout.on('data',chunk=>{len+=chunk.length;if(len>MAX_JPEG)job.kill();else chunks.push(chunk);});
     job.stdin.on('error',reject);
